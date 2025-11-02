@@ -73,10 +73,8 @@ def _make_handler(context) -> Callable[..., BaseHTTPRequestHandler]:
                 self.send_error(HTTPStatus.NOT_FOUND, "Unknown endpoint")
 
         def _handle_add(self, params):
-            blob = _first(params, "blob")
-            if not blob or not blob.strip():
-                self._redirect("/", error="Paste content is required.")
-                return
+            """Add a task either from pasted text or manual overrides."""
+            blob = _first(params, "blob") or ""
             overrides = {
                 "title": _first(params, "override_title"),
                 "course": _first(params, "override_course"),
@@ -84,6 +82,45 @@ def _make_handler(context) -> Callable[..., BaseHTTPRequestHandler]:
                 "weight": _first(params, "override_weight"),
                 "tags": _first(params, "override_tags"),
             }
+
+            if not blob.strip():
+                # Manual entry path: only validate overrides.
+                if not overrides["title"] and not overrides["due"]:
+                    self._redirect("/", error="Provide at least a title or a due date for manual entry.")
+                    return
+                try:
+                    due_override = parse_datetime(overrides["due"], config.timezone) if overrides["due"] else None
+                except ValueError as exc:
+                    self._redirect("/", error=f"Invalid due datetime: {exc}")
+                    return
+                weight_value = 0.0
+                if overrides["weight"]:
+                    try:
+                        weight_value = float(overrides["weight"])
+                    except ValueError:
+                        self._redirect("/", error="Weight override must be numeric.")
+                        return
+                tags = parse_tags(overrides["tags"]) if overrides["tags"] else []
+                try:
+                    task = Task(
+                        title=overrides["title"] or "Untitled task",
+                        course=overrides["course"] or None,
+                        due=due_override,
+                        weight=weight_value,
+                        tags=tags,
+                        url=None,
+                        importance=0.0,
+                        attempts=None,
+                        available_from=None,
+                        available_until=None,
+                    )
+                    storage.upsert(task)
+                    self._redirect("/", msg="Task added manually.")
+                    return
+                except ParseError as exc:
+                    self._redirect("/", error=str(exc))
+                    return
+
             try:
                 parsed = parse_pasted_task(blob, config.timezone)
             except ParseError as exc:
@@ -426,11 +463,12 @@ def _make_handler(context) -> Callable[..., BaseHTTPRequestHandler]:
   </main>
     <script>
     const countdownData = {countdown_json};
-    const MAX_DAYS = 14;
+    const MAX_DAYS = 30;
     function computeColor(daysLeft, overdue) {{
       if (overdue) return '#6b6f80';
-      if (daysLeft >= 10) return '#3ad174';
-      if (daysLeft >= 4) return '#f7c94d';
+      if (daysLeft >= 30) return 'transparent';
+      if (daysLeft >= 12) return '#3ad174';
+      if (daysLeft >= 7) return '#f7c94d';
       return '#f26d6d';
     }}
     function updateCountdown() {{
